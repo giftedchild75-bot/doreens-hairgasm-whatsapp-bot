@@ -21,19 +21,21 @@ This is stateless — it doesn't track "this customer already asked for a human"
 1. **Meta Business verification** — via [business.facebook.com](https://business.facebook.com), if not already done for this business.
 2. **Create a Meta App** at [developers.facebook.com](https://developers.facebook.com) → Add Product → WhatsApp.
 3. **Register/port the real number** (2349130213524) to the WhatsApp product in that app. Heads up (already flagged before building this): this changes how the number works with the regular consumer WhatsApp app — Meta provides a free web inbox at business.facebook.com ("WhatsApp Manager") for manually replying once a number is on the Cloud API, so Doreen isn't cut off from replying personally, just not via the phone's normal WhatsApp app in the usual way.
-4. **Get three values** from that app's WhatsApp → API Setup page:
+4. **Get these values** from that app's WhatsApp → API Setup page (and the App Secret from App Settings → Basic):
    - Temporary or permanent **access token**
    - **Phone number ID**
    - Pick your own **verify token** (any string you choose — used only for the handshake in step 6)
-5. **Send me those three values** (or set them yourself — see below) so the bot can actually send messages.
+   - **App Secret** (App Settings → Basic → "App secret" → Show) — used to verify that incoming webhooks genuinely came from Meta
+5. **Send me those four values** (or set them yourself — see below) so the bot can actually send messages and reject forged ones.
 6. **Register the webhook** in the same app page: Callback URL = the deployed URL below + `/api/webhook`, Verify token = whatever you picked in step 4. Subscribe to the `messages` field.
 
 ## Environment variables (set in Vercel project settings, or tell me and I'll set them)
 
 ```
-WHATSAPP_VERIFY_TOKEN   = <whatever you picked in step 4>
-WHATSAPP_ACCESS_TOKEN   = <from Meta App dashboard>
+WHATSAPP_VERIFY_TOKEN    = <whatever you picked in step 4>
+WHATSAPP_ACCESS_TOKEN    = <from Meta App dashboard>
 WHATSAPP_PHONE_NUMBER_ID = <from Meta App dashboard>
+WHATSAPP_APP_SECRET      = <App Settings → Basic → App secret>
 ```
 
-Nothing will actually send/receive until these three are set and the webhook is registered in step 6 — the code is real and deployed, but it's inert without your Meta-side credentials.
+Nothing will actually send/receive until these are set and the webhook is registered in step 6 — the code is real and deployed, but it's inert without your Meta-side credentials. **`WHATSAPP_APP_SECRET` is required**: the webhook rejects any POST whose `X-Hub-Signature-256` doesn't match (and returns 500 if the secret is unset), so forged "incoming message" payloads can't make the business number send messages.

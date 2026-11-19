@@ -3,9 +3,58 @@
 // Real content sourced 1:1 from the live site's FAQ/config — do not invent new
 // claims here that aren't already stated on the site.
 
+import crypto from "node:crypto";
+
 const VERIFY_TOKEN = process.env.WHATSAPP_VERIFY_TOKEN;
 const ACCESS_TOKEN = process.env.WHATSAPP_ACCESS_TOKEN;
 const PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID;
+// Meta signs every webhook POST with HMAC-SHA256(appSecret, rawBody). Without
+// this, anyone who finds the URL could forge "incoming message" payloads and
+// make the business number send WhatsApp messages to arbitrary numbers.
+const APP_SECRET = process.env.WHATSAPP_APP_SECRET;
+
+// Disable Vercel's automatic body parsing: signature verification must run over
+// the exact raw bytes Meta signed, before anything parses them.
+export const config = { api: { bodyParser: false } };
+
+async function readRawBody(req) {
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+// Constant-time verification of the X-Hub-Signature-256 header against the raw body.
+function isValidSignature(rawBody, signatureHeader) {
+  if (!APP_SECRET || !signatureHeader) return false;
+  const expected =
+    "sha256=" +
+    crypto.createHmac("sha256", APP_SECRET).update(rawBody).digest("hex");
+  const a = Buffer.from(signatureHeader);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+// Lightweight per-sender cooldown to blunt reply floods. In-memory, so it only
+// covers bursts hitting the same warm serverless instance — the signature check
+// above is the real gate; this just reduces duplicate auto-replies.
+const REPLY_COOLDOWN_MS = 2000;
+const lastReplyAt = new Map();
+function rateLimited(sender) {
+  const now = Date.now();
+  const prev = lastReplyAt.get(sender) || 0;
+  if (now - prev < REPLY_COOLDOWN_MS) return true;
+  lastReplyAt.set(sender, now);
+  if (lastReplyAt.size > 1000) {
+    // Bound the map so it can't grow unbounded on a long-lived instance.
+    for (const [k, t] of lastReplyAt) {
+      if (now - t > 60000) lastReplyAt.delete(k);
+    }
+  }
+  return false;
+}
 
 const SITE_URL = "https://giftedchild75-bot.github.io/doreens-hairgasm-site/";
 
@@ -90,8 +139,28 @@ export default async function handler(req, res) {
   }
 
   if (req.method === "POST") {
+    // Fail closed if the app secret isn't configured — never process unsigned traffic.
+    if (!APP_SECRET) {
+      console.error("WHATSAPP_APP_SECRET is not set; rejecting webhook POST.");
+      return res.status(500).send("Server misconfigured");
+    }
+
+    let rawBody;
     try {
-      const entry = req.body?.entry?.[0];
+      rawBody = await readRawBody(req);
+    } catch (err) {
+      console.error("Failed to read webhook body:", err);
+      return res.status(400).send("Bad Request");
+    }
+
+    // Reject any POST whose signature doesn't match — this is the forgery gate.
+    if (!isValidSignature(rawBody, req.headers["x-hub-signature-256"])) {
+      return res.status(403).send("Invalid signature");
+    }
+
+    try {
+      const payload = JSON.parse(rawBody.toString("utf8"));
+      const entry = payload?.entry?.[0];
       const change = entry?.changes?.[0];
       const message = change?.value?.messages?.[0];
 
@@ -101,6 +170,12 @@ export default async function handler(req, res) {
       }
 
       const from = message.from;
+
+      // Drop reply floods from a single sender (see rateLimited note above).
+      if (rateLimited(from)) {
+        return res.status(200).send("EVENT_RECEIVED");
+      }
+
       const text = message.text?.body || "";
       const choice = normalizeChoice(text);
 
